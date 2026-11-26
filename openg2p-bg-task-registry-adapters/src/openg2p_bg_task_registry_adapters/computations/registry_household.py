@@ -16,6 +16,7 @@ from sqlalchemy.future import select
 from sqlalchemy.orm import Session
 
 from ..cache import beneficiary_count_key_builder
+from .household_intake_summary import build_intake_summary
 from ..interface import RegistryInterface
 from ..models import (
     BeneficiaryListSummaryHousehold as BeneficiaryListSummaryHouseholdModel,
@@ -35,6 +36,17 @@ class RegistryHousehold(RegistryInterface):
     # ===================
     # Summary API Methods
     # ===================
+    @staticmethod
+    def _registry_summary(household_summary) -> BeneficiaryListSummaryHousehold:
+        """Rows computed from the intake form, plus the entitlement amounts."""
+        rows = dict(household_summary.intake_summary or {})
+        return BeneficiaryListSummaryHousehold(
+            **rows,
+            entitlement_amount_q1=household_summary.entitlement_amount_q1,
+            entitlement_amount_q2=household_summary.entitlement_amount_q2,
+            entitlement_amount_q3=household_summary.entitlement_amount_q3,
+        )
+
     async def get_summary(
         self,
         beneficiary_list_id: str,
@@ -74,16 +86,7 @@ class RegistryHousehold(RegistryInterface):
                 total_disbursement_quantity=household_summary.total_disbursement_quantity,
                 average_entitlement_per_registrant=household_summary.average_entitlement_per_person,
             ),
-            registry_summary=BeneficiaryListSummaryHousehold(
-                household_size_mean=household_summary.household_size_mean,
-                household_size_q1=household_summary.household_size_q1,
-                household_size_q2=household_summary.household_size_q2,
-                household_size_q3=household_summary.household_size_q3,
-                overcrowding_mean=household_summary.overcrowding_mean,
-                entitlement_amount_q1=household_summary.entitlement_amount_q1,
-                entitlement_amount_q2=household_summary.entitlement_amount_q2,
-                entitlement_amount_q3=household_summary.entitlement_amount_q3,
-            ),
+            registry_summary=self._registry_summary(household_summary),
         )
 
     def get_summary_sync(
@@ -120,16 +123,7 @@ class RegistryHousehold(RegistryInterface):
                 total_disbursement_quantity=household_summary.total_disbursement_quantity,
                 average_entitlement_per_registrant=household_summary.average_entitlement_per_person,
             ),
-            registry_summary=BeneficiaryListSummaryHousehold(
-                household_size_mean=household_summary.household_size_mean,
-                household_size_q1=household_summary.household_size_q1,
-                household_size_q2=household_summary.household_size_q2,
-                household_size_q3=household_summary.household_size_q3,
-                overcrowding_mean=household_summary.overcrowding_mean,
-                entitlement_amount_q1=household_summary.entitlement_amount_q1,
-                entitlement_amount_q2=household_summary.entitlement_amount_q2,
-                entitlement_amount_q3=household_summary.entitlement_amount_q3,
-            ),
+            registry_summary=self._registry_summary(household_summary),
         )
 
     # ==============================
@@ -284,29 +278,22 @@ class RegistryHousehold(RegistryInterface):
             date_created=base_summary.date_created,
         )
 
-        sizes = []
-        overcrowdings = []
-
+        registrant_ids = []
         for b_detail in beneficiary_list_details:
-            registrant_ids = [r["registrant_id"] for r in (b_detail.registrant_details or [])]
-            if registrant_ids:
-                registrants = self.get_registrants_by_ids(registrant_ids, sr_session)
-                for h in registrants:
-                    if h.size_total is not None:
-                        sizes.append(h.size_total)
-                    if h.overcrowding_indicator is not None:
-                        overcrowdings.append(h.overcrowding_indicator)
+            registrant_ids.extend(
+                r["registrant_id"] for r in (b_detail.registrant_details or [])
+            )
 
+        rows, sizes = build_intake_summary(sr_session, registrant_ids)
+        household_summary.intake_summary = rows
+
+        # Keep the numeric size columns filled too (member count per household).
         if sizes:
             arr = np.array(sizes)
             household_summary.household_size_mean = round(float(np.mean(arr)), 2)
             household_summary.household_size_q1 = round(float(np.percentile(arr, 25)), 2)
             household_summary.household_size_q2 = round(float(np.percentile(arr, 50)), 2)
             household_summary.household_size_q3 = round(float(np.percentile(arr, 75)), 2)
-
-        if overcrowdings:
-            arr_o = np.array(overcrowdings)
-            household_summary.overcrowding_mean = round(float(np.mean(arr_o)), 2)
 
         bg_task_session.add(household_summary)
 
