@@ -18,6 +18,8 @@ class BeneficiaryListSummaryHousehold(BaseModel):
     entitlement_amount_q1: Optional[dict] = None
     entitlement_amount_q2: Optional[dict] = None
     entitlement_amount_q3: Optional[dict] = None
+    # Sum of every beneficiary's entitlement in the list, per benefit code (computed when the summary is read).
+    total_entitlement_amount: Optional[dict] = None
 
 
 class BeneficiaryListSummaryHouseholdPayload(BeneficiaryListSummaryPayload):

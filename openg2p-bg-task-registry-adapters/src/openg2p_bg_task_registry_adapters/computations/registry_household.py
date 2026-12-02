@@ -10,7 +10,7 @@ from openg2p_bg_task_models.schemas import (
     BeneficiarySearchResponsePayload,
     RegistrantDetails,
 )
-from sqlalchemy import update
+from sqlalchemy import text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy.orm import Session
@@ -52,6 +52,33 @@ def _survey_sponsor_label(sponsor, other_sponsor):
     return _SURVEY_SPONSOR_LABELS.get(code.upper(), code)
 
 
+# Total entitlement per benefit code for one list: sum of registrant_details[].entitlement[benefit_code_id].
+# registrant_details is a JSON array per batch row (tolerates a JSON-encoded string too).
+_ENTITLEMENT_TOTALS_SQL = text(
+    f"""
+    WITH d AS (
+        SELECT CASE
+                   WHEN jsonb_typeof(registrant_details::jsonb) = 'string'
+                   THEN (registrant_details::jsonb #>> '{{}}')::jsonb
+                   ELSE registrant_details::jsonb
+               END AS arr
+        FROM {BeneficiaryListDetails.__tablename__}
+        WHERE beneficiary_list_id = :beneficiary_list_id
+    )
+    SELECT e.key AS benefit_code_id, SUM(e.value::numeric) AS total
+    FROM d
+    CROSS JOIN LATERAL jsonb_array_elements(
+        CASE WHEN jsonb_typeof(d.arr) = 'array' THEN d.arr ELSE '[]'::jsonb END
+    ) AS r(reg)
+    CROSS JOIN LATERAL jsonb_each_text(
+        CASE WHEN jsonb_typeof(r.reg -> 'entitlement') = 'object' THEN r.reg -> 'entitlement' ELSE '{{}}'::jsonb END
+    ) AS e(key, value)
+    WHERE e.value ~ '^-?[0-9]+(\\.[0-9]+)?$'
+    GROUP BY e.key
+    """
+)
+
+
 class RegistryHousehold(RegistryInterface):
     """Fetches household registry data and computes summary statistics for Nigeria NSR"""
 
@@ -59,7 +86,7 @@ class RegistryHousehold(RegistryInterface):
     # Summary API Methods
     # ===================
     @staticmethod
-    def _registry_summary(household_summary) -> BeneficiaryListSummaryHousehold:
+    def _registry_summary(household_summary, total_entitlement_amount=None) -> BeneficiaryListSummaryHousehold:
         """Rows computed from the intake form, plus the entitlement amounts."""
         rows = dict(household_summary.intake_summary or {})
         return BeneficiaryListSummaryHousehold(
@@ -67,7 +94,26 @@ class RegistryHousehold(RegistryInterface):
             entitlement_amount_q1=household_summary.entitlement_amount_q1,
             entitlement_amount_q2=household_summary.entitlement_amount_q2,
             entitlement_amount_q3=household_summary.entitlement_amount_q3,
+            total_entitlement_amount=total_entitlement_amount or None,
         )
+
+    @staticmethod
+    def _has_entitlements(household_summary) -> bool:
+        return bool(
+            household_summary.entitlement_amount_q1
+            or household_summary.entitlement_amount_q2
+            or household_summary.entitlement_amount_q3
+        )
+
+    @staticmethod
+    def _totals_from_rows(rows) -> dict:
+        totals = {}
+        for benefit_code_id, total in rows:
+            if total is None:
+                continue
+            value = float(total)
+            totals[str(benefit_code_id)] = int(value) if value.is_integer() else round(value, 2)
+        return totals
 
     async def get_summary(
         self,
@@ -96,6 +142,13 @@ class RegistryHousehold(RegistryInterface):
                 registry_summary=BeneficiaryListSummaryHousehold(),
             )
 
+        total_entitlement_amount = None
+        if self._has_entitlements(household_summary):
+            totals_result = await bg_task_session.execute(
+                _ENTITLEMENT_TOTALS_SQL, {"beneficiary_list_id": beneficiary_list_id}
+            )
+            total_entitlement_amount = self._totals_from_rows(totals_result.all())
+
         return BeneficiaryListSummaryHouseholdPayload(
             beneficiary_list_summary=BeneficiaryListSummary(
                 id=household_summary.id,
@@ -108,7 +161,7 @@ class RegistryHousehold(RegistryInterface):
                 total_disbursement_quantity=household_summary.total_disbursement_quantity,
                 average_entitlement_per_registrant=household_summary.average_entitlement_per_person,
             ),
-            registry_summary=self._registry_summary(household_summary),
+            registry_summary=self._registry_summary(household_summary, total_entitlement_amount),
         )
 
     def get_summary_sync(
@@ -133,6 +186,14 @@ class RegistryHousehold(RegistryInterface):
                 registry_summary=BeneficiaryListSummaryHousehold(),
             )
 
+        total_entitlement_amount = None
+        if self._has_entitlements(household_summary):
+            total_entitlement_amount = self._totals_from_rows(
+                bg_task_session.execute(
+                    _ENTITLEMENT_TOTALS_SQL, {"beneficiary_list_id": beneficiary_list_id}
+                ).all()
+            )
+
         return BeneficiaryListSummaryHouseholdPayload(
             beneficiary_list_summary=BeneficiaryListSummary(
                 id=household_summary.id,
@@ -145,7 +206,7 @@ class RegistryHousehold(RegistryInterface):
                 total_disbursement_quantity=household_summary.total_disbursement_quantity,
                 average_entitlement_per_registrant=household_summary.average_entitlement_per_person,
             ),
-            registry_summary=self._registry_summary(household_summary),
+            registry_summary=self._registry_summary(household_summary, total_entitlement_amount),
         )
 
     # ==============================
@@ -169,10 +230,15 @@ class RegistryHousehold(RegistryInterface):
         )
         registrant_details_rows = registrant_details_result.scalars().all()
         registrant_ids = []
+        entitlement_by_registrant = {}
         for details_batch in registrant_details_rows:
+            if isinstance(details_batch, str):
+                details_batch = json.loads(details_batch)
             if details_batch:
                 for registrant in details_batch:
                     registrant_ids.append(registrant["registrant_id"])
+                    if registrant.get("entitlement"):
+                        entitlement_by_registrant[str(registrant["registrant_id"])] = registrant["entitlement"]
 
         if not registrant_ids:
             return BeneficiarySearchResponsePayload(beneficiary_count=0, beneficiaries=[]), 0
@@ -255,6 +321,7 @@ class RegistryHousehold(RegistryInterface):
                         hhaddress=h.get("hhaddress"),
                         survey_sponsor=_survey_sponsor_label(h.get("sponsor"), h.get("other_sponsor")),
                         enumerator=h.get("enumerator") or h.get("created_by"),
+                        entitlement=entitlement_by_registrant.get(str(h.get("internal_record_id"))) or None,
                     )
                 )
 

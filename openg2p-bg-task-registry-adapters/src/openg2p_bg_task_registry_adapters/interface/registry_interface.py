@@ -171,23 +171,20 @@ class RegistryInterface(ABC):
 
         table_name = self.get_table_name(target_registry)
         where_clause_sql = f" AND {where_clause}" if where_clause else ""
-        registrant_placeholders = ", ".join(
-            [f":registrant_id_{i}" for i in range(len(registrant_ids))]
-        )
 
         sql_query = text(
             f"""
             SELECT * FROM {table_name}
-            WHERE internal_record_id IN ({registrant_placeholders}) {where_clause_sql}
+            WHERE internal_record_id = ANY(CAST(:registrant_ids AS text[])) {where_clause_sql}
             ORDER BY {order_by}
             OFFSET :offset
             LIMIT :limit
         """
         )
 
-        params = {
-            f"registrant_id_{i}": registrant_ids[i] for i in range(len(registrant_ids))
-        }
+        # One array parameter instead of one per registrant: asyncpg allows at most 32,767 parameters per
+        # query, so lists larger than that could not be searched or counted at all.
+        params = {"registrant_ids": [str(r) for r in registrant_ids]}
         params.update({"offset": page_size * (page - 1), "limit": page_size})
 
         return sql_query, params
@@ -204,20 +201,17 @@ class RegistryInterface(ABC):
 
         table_name = self.get_table_name(target_registry)
         where_clause_sql = f" AND {where_clause}" if where_clause else ""
-        registrant_placeholders = ", ".join(
-            [f":registrant_id_{i}" for i in range(len(registrant_ids))]
-        )
 
         sql_query = text(
             f"""
             SELECT COUNT(*) FROM {table_name}
-            WHERE internal_record_id IN ({registrant_placeholders}) {where_clause_sql}
+            WHERE internal_record_id = ANY(CAST(:registrant_ids AS text[])) {where_clause_sql}
         """
         )
 
-        params = {
-            f"registrant_id_{i}": registrant_ids[i] for i in range(len(registrant_ids))
-        }
+        # One array parameter instead of one per registrant: asyncpg allows at most 32,767 parameters per
+        # query, so lists larger than that could not be searched or counted at all.
+        params = {"registrant_ids": [str(r) for r in registrant_ids]}
 
         return sql_query, params
 

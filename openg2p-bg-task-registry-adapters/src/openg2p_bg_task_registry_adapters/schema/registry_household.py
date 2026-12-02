@@ -20,5 +20,7 @@ class G2PRegisterHouseholdPayload(G2PRegistryPayload):
     hhaddress: Optional[str] = None
     survey_sponsor: Optional[str] = None
     enumerator: Optional[str] = None
+    # Entitlement per benefit code id for this list (disbursement lists), e.g. {"7": 25000}
+    entitlement: Optional[dict] = None
 
 
