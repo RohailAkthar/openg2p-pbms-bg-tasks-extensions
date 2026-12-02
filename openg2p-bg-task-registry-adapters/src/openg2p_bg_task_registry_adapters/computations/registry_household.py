@@ -29,6 +29,28 @@ from ..schema import (
     G2PRegisterHouseholdPayload,
 )
 
+# NSR intake form choice list PROGRAM_SPONSOR (nsr_household_intake.xlsx): stored code -> label.
+_SURVEY_SPONSOR_LABELS = {
+    "UNICEF": "UNICEF",
+    "GIZ": "GIZ",
+    "NG_CARES": "NG CARES",
+    "STATE_SPONSORED": "State sponsored",
+    "AFDB": "AfDB",
+    "WORLD_FOOD_PROGRAMME": "World food programme",
+    "OTHERS": "Others",
+}
+
+
+def _survey_sponsor_label(sponsor, other_sponsor):
+    """Readable survey sponsor; for "Others" show the name typed in the form when there is one."""
+    code = (str(sponsor).strip() if sponsor is not None else "") or None
+    other = (str(other_sponsor).strip() if other_sponsor is not None else "") or None
+    if not code:
+        return other
+    if code.upper() == "OTHERS" and other:
+        return other
+    return _SURVEY_SPONSOR_LABELS.get(code.upper(), code)
+
 
 class RegistryHousehold(RegistryInterface):
     """Fetches household registry data and computes summary statistics for Nigeria NSR"""
@@ -229,6 +251,10 @@ class RegistryHousehold(RegistryInterface):
                         contact_number=contact_number,
                         family_monthly_income=monthly_income,
                         pregnant_member_present=has_pregnant,
+                        community=h.get("community"),
+                        hhaddress=h.get("hhaddress"),
+                        survey_sponsor=_survey_sponsor_label(h.get("sponsor"), h.get("other_sponsor")),
+                        enumerator=h.get("enumerator") or h.get("created_by"),
                     )
                 )
 

@@ -15,5 +15,10 @@ class G2PRegisterHouseholdPayload(G2PRegistryPayload):
     contact_number: Optional[str] = None
     family_monthly_income: Optional[float] = None
     pregnant_member_present: Optional[bool] = None
+    # NSR intake form fields shown in the PBMS beneficiary table
+    community: Optional[str] = None
+    hhaddress: Optional[str] = None
+    survey_sponsor: Optional[str] = None
+    enumerator: Optional[str] = None
 
 
