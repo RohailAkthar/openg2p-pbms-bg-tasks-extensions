@@ -361,9 +361,13 @@ class RegistryIndividual(RegistryInterface):
         q1_dict = {}
         q2_dict = {}
         q3_dict = {}
+        total_dict = {}
+        average_dict = {}
         for b_id, values in entitlements.items():
             if values:
                 arr = np.array(values)
+                total_dict[b_id] = float(np.sum(arr))
+                average_dict[b_id] = round(float(np.mean(arr)), 2)
                 q1_dict[b_id] = round(float(np.percentile(arr, 25)), 2)
                 q2_dict[b_id] = round(float(np.percentile(arr, 50)), 2)
                 q3_dict[b_id] = round(float(np.percentile(arr, 75)), 2)
@@ -375,6 +379,8 @@ class RegistryIndividual(RegistryInterface):
                 == beneficiary_list_id
             )
             .values(
+                total_disbursement_quantity=total_dict,
+                average_entitlement_per_person=average_dict,
                 entitlement_amount_q1=q1_dict,
                 entitlement_amount_q2=q2_dict,
                 entitlement_amount_q3=q3_dict,
