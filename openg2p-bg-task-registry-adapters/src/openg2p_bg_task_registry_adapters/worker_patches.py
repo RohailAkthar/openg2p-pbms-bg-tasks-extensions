@@ -15,6 +15,16 @@ Upstream bugs fixed:
      was still processing or had failed (0 registrants) could be used. Now only lists whose
      eligibility_process_status is 'complete' are considered.
 
+Target: openg2p_bg_task_celery_workers.tasks.disbursement_worker (v3.1.0, still present on develop)
+
+Upstream bug fixed:
+  5. disbursement_worker looks up the cycle mnemonic with
+     G2PDisbursementCycle.id == disbursement_batch.disbursement_cycle_id, but disbursement_batch stores the
+     cycle id as VARCHAR ('16') while g2p_disbursement_cycle.id is INTEGER. Postgres rejects
+     "integer = character varying", so EVERY disbursement batch failed before reaching the G2P Bridge.
+     The worker module's G2PDisbursementCycle global is replaced by a proxy whose `id` is cast to VARCHAR;
+     every other attribute is the real model's.
+
 Unchanged on purpose: when the disbursement cycle has NO priority rules the worker still falls back to the
 program's eligibility rules (upstream behaviour).
 
@@ -116,8 +126,47 @@ def _nsipa_construct_disbursement_sql_query(pbms_session, bg_task_session, benef
     return worker.construct_priority_query(sql_queries, registrant_ids)
 
 
+_DISBURSEMENT_MODULE = "openg2p_bg_task_celery_workers.tasks.disbursement_worker"
+
+
+class _CycleIdAsStringProxy:
+    """Stands in for G2PDisbursementCycle in disbursement_worker: `id` compares as VARCHAR (fix 5)."""
+
+    def __init__(self, model):
+        from sqlalchemy import String, cast
+
+        self._model = model
+        self.id = cast(model.id, String)
+
+    def __getattr__(self, name):
+        return getattr(self._model, name)
+
+
+def _apply_disbursement_cycle_patch():
+    try:
+        import importlib
+
+        worker = importlib.import_module(_DISBURSEMENT_MODULE)
+    except ImportError:
+        return False
+    except Exception:  # noqa: BLE001
+        _logger.exception("NSIPA patch: could not import %s", _DISBURSEMENT_MODULE)
+        return False
+
+    current = getattr(worker, "G2PDisbursementCycle", None)
+    if current is None:
+        _logger.error("NSIPA patch NOT applied: %s.G2PDisbursementCycle not found", _DISBURSEMENT_MODULE)
+        return False
+    if isinstance(current, _CycleIdAsStringProxy):
+        return True
+    worker.G2PDisbursementCycle = _CycleIdAsStringProxy(current)
+    _logger.warning("NSIPA patch applied: %s.G2PDisbursementCycle.id cast to VARCHAR", _DISBURSEMENT_MODULE)
+    return True
+
+
 def apply_worker_patches(**_kwargs):
-    """Install the replacement into the worker module. Idempotent; never raises."""
+    """Install the replacements into the worker modules. Idempotent; never raises."""
+    _apply_disbursement_cycle_patch()
     try:
         import importlib
 
