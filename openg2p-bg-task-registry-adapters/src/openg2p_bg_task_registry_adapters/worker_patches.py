@@ -25,8 +25,12 @@ Upstream bug fixed:
      The worker module's G2PDisbursementCycle global is replaced by a proxy whose `id` is cast to VARCHAR;
      every other attribute is the real model's.
 
-Unchanged on purpose: when the disbursement cycle has NO priority rules the worker still falls back to the
-program's eligibility rules (upstream behaviour).
+NSIPA rule (changes upstream behaviour):
+  6. A disbursement list is a copy of the program's latest approved, fully generated enrolment list (the
+     auto-approved list for programs without enrolment stages). The registry (NSR) is NOT queried again: upstream
+     re-ran the cycle's priority rules against NSR (filtered by the enrolment ids) or, with no priority rules,
+     re-ran the program's eligibility rules against the whole NSR, ignoring enrolment. Disbursement-cycle priority
+     rules therefore no longer filter the list.
 
 How it is applied: the worker imports this package at the top of beneficiary_list_worker.py, i.e. before that
 module has defined its functions, so the replacement is installed from Celery's worker start-up signals (by then
@@ -48,29 +52,18 @@ _PATCH_MARKER = "_nsipa_patched"
 def _nsipa_construct_disbursement_sql_query(pbms_session, bg_task_session, beneficiary_list):
     import importlib
 
+    from sqlalchemy import text
+
     worker = importlib.import_module(_TARGET_MODULE)
-    select = worker.select
     G2PBeneficiaryList = worker.G2PBeneficiaryList
-    G2PPriorityRuleDefinition = worker.G2PPriorityRuleDefinition
     BeneficiaryListDetails = worker.BeneficiaryListDetails
     ListStageEnum = worker.ListStageEnum
     ListWorkflowStatusEnum = worker.ListWorkflowStatusEnum
     StatusEnum = worker.StatusEnum
+    select = worker.select
 
-    # Priority rules of this disbursement cycle. Without any, keep the upstream fallback (eligibility rules).
-    sql_queries = (
-        pbms_session.execute(
-            select(G2PPriorityRuleDefinition.sql_query).where(
-                G2PPriorityRuleDefinition.disbursement_cycle_id == beneficiary_list.disbursement_cycle_id
-            )
-        )
-        .scalars()
-        .all()
-    )
-    if not sql_queries:
-        return worker.construct_enrollment_sql_query(pbms_session, beneficiary_list)
-
-    # Latest APPROVED FINAL ENROLMENT list of the program whose generation has COMPLETED (fix 4).
+    # Latest APPROVED FINAL ENROLMENT list of the program whose generation has COMPLETED (fix 4). For programs
+    # without enrolment stages this is the list pbms_theme_nigeria auto-approved.
     latest = (
         pbms_session.query(G2PBeneficiaryList.beneficiary_list_id)
         .filter(
@@ -100,30 +93,41 @@ def _nsipa_construct_disbursement_sql_query(pbms_session, bg_task_session, benef
         .all()
     )
 
-    # Fix 1: collect the registrants of EVERY batch row (upstream kept only the last one).
+    # Fix 1: collect the registrants of EVERY batch row (upstream kept only the last one). Order kept, duplicates
+    # dropped.
     registrant_ids = []
+    seen = set()
     for registrant_details in registrant_details_rows:
         if not registrant_details:
             continue
         if isinstance(registrant_details, str):
             registrant_details = json.loads(registrant_details)
-        registrant_ids.extend(registrant["registrant_id"] for registrant in registrant_details)
+        for registrant in registrant_details:
+            registrant_id = str(registrant["registrant_id"])
+            if registrant_id not in seen:
+                seen.add(registrant_id)
+                registrant_ids.append(registrant_id)
 
     if not registrant_ids:
-        # Fix 3: never fall through to an unfiltered priority query.
+        # Fix 3: never build an empty / unfiltered disbursement list.
         raise Exception(
-            "Approved enrolment list %s has no registrants; refusing to build an unfiltered disbursement list."
-            % enrolment_list_id
+            "Approved enrolment list %s has no registrants; cannot build the disbursement list." % enrolment_list_id
         )
 
     _logger.info(
-        "NSIPA patch: disbursement list %s uses %s registrants from %s batch row(s) of enrolment list %s",
+        "NSIPA patch: disbursement list %s copies %s registrants from %s batch row(s) of enrolment list %s "
+        "(no registry query, cycle priority rules not applied)",
         beneficiary_list.id,
         len(registrant_ids),
         len(registrant_details_rows),
         enrolment_list_id,
     )
-    return worker.construct_priority_query(sql_queries, registrant_ids)
+    # Fix 6: the worker runs the returned query on the registry (NSR) session and takes column 0 as the registrant
+    # id. This query only unnests the bound ids, so no registry table is read and the disbursement list is exactly
+    # the enrolment list.
+    return text("SELECT unnest(CAST(:registrant_ids AS text[])) AS internal_record_id").bindparams(
+        registrant_ids=registrant_ids
+    )
 
 
 _DISBURSEMENT_MODULE = "openg2p_bg_task_celery_workers.tasks.disbursement_worker"
