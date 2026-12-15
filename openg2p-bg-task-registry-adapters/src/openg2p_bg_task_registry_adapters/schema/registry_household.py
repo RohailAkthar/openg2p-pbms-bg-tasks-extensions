@@ -22,5 +22,9 @@ class G2PRegisterHouseholdPayload(G2PRegistryPayload):
     enumerator: Optional[str] = None
     # Entitlement per benefit code id for this list (disbursement lists), e.g. {"7": 25000}
     entitlement: Optional[dict] = None
+    # Household geo-coordinates (NSR latitude/longitude, else the first two numbers of `gps`), for the PBMS
+    # Analytics state map, rounded to 2 decimals (~1.1 km). Not shown in the beneficiary table.
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
 
 

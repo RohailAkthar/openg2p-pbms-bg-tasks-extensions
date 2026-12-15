@@ -1,5 +1,6 @@
 import json
 import math
+import re
 from typing import List, Optional, Tuple
 
 
@@ -50,6 +51,25 @@ def _survey_sponsor_label(sponsor, other_sponsor):
     if code.upper() == "OTHERS" and other:
         return other
     return _SURVEY_SPONSOR_LABELS.get(code.upper(), code)
+
+
+# Household geo-coordinates, read as the NSR's own Analytics map reads them (nsr-extension analytics/service.py):
+# the latitude/longitude columns when both are filled, else the first two numbers of `gps` (ODK's
+# "lat lon alt accuracy", or the intake form's "lat, lng"). Rounded to 2 decimals (~1.1 km grid).
+_GPS_POINT = re.compile(r"^\s*(-?\d+(?:\.\d+)?)[\s,]+(-?\d+(?:\.\d+)?)")
+_NUMBER = re.compile(r"^-?\d+(\.\d+)?$")
+
+
+def _household_point(h) -> Tuple[Optional[float], Optional[float]]:
+    lat = str(h.get("latitude") or "").strip()
+    lng = str(h.get("longitude") or "").strip()
+    if not (lat and lng):
+        match = _GPS_POINT.match(str(h.get("gps") or ""))
+        lat, lng = match.groups() if match else ("", "")
+    if _NUMBER.match(lat) and _NUMBER.match(lng):
+        # Rounded to ~1.1 km, as the NSR's own map does: this response also reaches the browser (beneficiary list).
+        return round(float(lat), 2), round(float(lng), 2)
+    return None, None
 
 
 # Total entitlement per benefit code for one list: sum of registrant_details[].entitlement[benefit_code_id].
@@ -303,6 +323,8 @@ class RegistryHousehold(RegistryInterface):
                 # 4. Pregnant Member Present (stored in elderly_member_present flag in NSR seed)
                 has_pregnant = bool(h.get("elderly_member_present"))
 
+                latitude, longitude = _household_point(h)
+
                 beneficiaries.append(
                     G2PRegisterHouseholdPayload(
                         internal_record_id=h.get("internal_record_id"),
@@ -322,6 +344,8 @@ class RegistryHousehold(RegistryInterface):
                         survey_sponsor=_survey_sponsor_label(h.get("sponsor"), h.get("other_sponsor")),
                         enumerator=h.get("enumerator") or h.get("created_by"),
                         entitlement=entitlement_by_registrant.get(str(h.get("internal_record_id"))) or None,
+                        latitude=latitude,
+                        longitude=longitude,
                     )
                 )
 
